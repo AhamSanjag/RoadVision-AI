@@ -1,0 +1,22 @@
+# Virtual Environments (Catching 'ven' and 'venv')
+ven/
+venv/
+env/
+.venv/
+
+# Python Cache (Using wildcards to catch it anywhere)
+**/__pycache__/
+*.pyc
+
+# Frontend exclusions
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/build/
+.eslintcache
+
+# Local Database & System files
+*.db
+*.sqlite3
+.DS_Store
+Thumbs.db

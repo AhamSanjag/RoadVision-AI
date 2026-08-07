@@ -5,6 +5,9 @@ from sqlalchemy.orm import declarative_base, sessionmaker, Session
 from geopy.geocoders import Nominatim
 import datetime
 import math
+import urllib.request
+import random
+import json
 
 # ==========================================
 # 1. DATABASE CONFIGURATION & INFRASTRUCTURE
@@ -36,8 +39,8 @@ def get_db():
 # ==========================================
 # 2. INITIALIZE FASTAPI CORE & CORS MANAGEMENT
 # ==========================================
-app = FastAPI(title="RoadPulse AI - Demo Edition")
-geolocator = Nominatim(user_agent="roadpulse_idt_project_xyz_99@testmail.com")
+app = FastAPI(title="RoadVision AI - Production Engine")
+geolocator = Nominatim(user_agent="roadvision_btech_project_production")
 
 app.add_middleware(
     CORSMiddleware,
@@ -60,44 +63,26 @@ def calculate_haversine_distance(lat1, lon1, lat2, lon2):
     a = math.sin(dlat / 2)**2 + math.cos(rad_lat1) * math.cos(rad_lat2) * math.sin(dlon / 2)**2
     c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
     
-    return round(R * c, 1)
+    return round(R * c, 3)
 
 # ==========================================
-# 3. OPEN-WORLD GEOCODING ADDRESS SUGGESTIONS
+# 3. PURE LIVE GEOCODING (ALL-INDIA BOUND)
 # ==========================================
 @app.get("/api/v1/navigate/autocomplete")
 def location_autocomplete(q: str = ""):
     if len(q) < 3: return {"results": []}
     
-    # Static localized nodes for offline workspace resilience
-    simulated_database = [
-        {"id": "n_1", "name": "Indiranagar, Bengaluru", "lat": 12.9719, "lng": 77.6412},
-        {"id": "n_2", "name": "Majestic Bus Station, Bengaluru", "lat": 12.9779, "lng": 77.5721},
-        {"id": "n_3", "name": "Koramangala 5th Block, Bengaluru", "lat": 12.9348, "lng": 77.6189},
-        {"id": "n_4", "name": "Whitefield Railway Station, Bengaluru", "lat": 12.9698, "lng": 77.7499},
-        {"id": "n_5", "name": "Electronic City Phase 1, Bengaluru", "lat": 12.8452, "lng": 77.6632},
-        {"id": "n_6", "name": "Kempegowda International Airport, Bengaluru", "lat": 13.1986, "lng": 77.7066},
-        {"id": "n_7", "name": "Sir M. Visvesvaraya Institute of Technology, Bengaluru", "lat": 13.1610, "lng": 77.6083}
-    ]
-    
     try:
-        locations = geolocator.geocode(f"{q}, Bengaluru", exactly_one=False, limit=4)
+        # Locked strictly to India, limiting results to highest relevance
+        locations = geolocator.geocode(q, exactly_one=False, limit=5, country_codes='in')
         if locations:
-            return {"results": [{"id": f"n_{l.latitude}", "name": l.address.split(", India")[0], "lat": l.latitude, "lng": l.longitude} for l in locations]}
-    except Exception:
-        pass 
-        
-    filtered_results = [node for node in simulated_database if q.lower() in node["name"].lower()]
-    if not filtered_results:
-        filtered_results = [{"id": "fallback", "name": f"{q} (Simulated Location Node)", "lat": 12.9716, "lng": 77.5946}]
-        
-    return {"results": filtered_results}
-
-import urllib.request
-import json
+            return {"results": [{"id": f"loc_{l.latitude}_{l.longitude}", "name": l.address, "lat": l.latitude, "lng": l.longitude} for l in locations]}
+        return {"results": []}
+    except Exception as e:
+        raise HTTPException(status_code=503, detail="Geocoding service unavailable.")
 
 # ==========================================================
-# 4. FIXED: RE-ENGINEERED ROUTE COMPARISON METRICS LOGIC
+# 4. ALGORITHMIC ROUTE SELECTION (MULTI-PATH)
 # ==========================================================
 @app.post("/api/v1/navigate/compare")
 def compare_routes(payload: dict, db: Session = Depends(get_db)):
@@ -105,118 +90,104 @@ def compare_routes(payload: dict, db: Session = Depends(get_db)):
     destination = payload.get("destination", {})
     profile = payload.get("profile", "standard")
     
-    source_name = source.get("name", "Starting Point").split(',')[0]
-    dest_name = destination.get("name", "Target Point").split(',')[0]
-    
     lat1, lon1 = source.get("lat"), source.get("lng")
     lat2, lon2 = destination.get("lat"), destination.get("lng")
     
     if not all([lat1, lon1, lat2, lon2]):
         raise HTTPException(status_code=400, detail="Missing coordinate properties.")
 
-    # 1. Fetch the exact high-definition baseline road geometry from OSRM
-    osrm_url = f"https://router.project-osrm.org/route/v1/driving/{lon1},{lat1};{lon2},{lat2}?overview=full&geometries=geojson&steps=true"
+    # Requesting multiple alternative paths from OSRM
+    osrm_url = f"https://router.project-osrm.org/route/v1/driving/{lon1},{lat1};{lon2},{lat2}?overview=full&geometries=geojson&steps=true&alternatives=true"
     
     try:
-        req = urllib.request.Request(osrm_url, headers={'User-Agent': 'RoadPulseAIEngineerDemoProject/1.0'})
+        req = urllib.request.Request(osrm_url, headers={'User-Agent': 'RoadVisionAI/1.0'})
         with urllib.request.urlopen(req, timeout=5) as response:
             osrm_data = json.loads(response.read().decode())
             
-        if osrm_data.get("code") == "Ok" and osrm_data.get("routes"):
-            geojson_coordinates = osrm_data["routes"][0]["geometry"]["coordinates"]
-            street_snapped_base_path = [{"lat": pt[1], "lng": pt[0]} for pt in geojson_coordinates]
-            
-            # Extract true physical metrics from the real road network
-            true_distance_km = round(osrm_data["routes"][0]["distance"] / 1000, 1)
-            true_duration_min = max(2, int(osrm_data["routes"][0]["duration"] / 60))
-        else:
-            raise Exception("Invalid OSRM geometry.")
+        if not osrm_data.get("routes"):
+            raise Exception("No routes found.")
             
     except Exception as e:
-        print(f"⚠️ OSRM API Fallback: {e}")
-        street_snapped_base_path = [{"lat": lat1, "lng": lon1}, {"lat": lat2, "lng": lon2}]
-        true_distance_km = 22.7
-        true_duration_min = 25
+        raise HTTPException(status_code=502, detail=f"OSRM Routing failed: {str(e)}")
 
-    # 2. Query the database to find actual hazard counts along this path
-    try: live_hazards = db.query(Hazard).count()
-    except Exception: live_hazards = 8
+    database_hazards = db.query(Hazard).all()
+    actionable_routes = []
 
-    # Ensure baseline simulation values make sense if your local DB is fresh
-    if live_hazards == 0: 
-        baseline_hazards = 6
-    else:
-        baseline_hazards = max(2, live_hazards)
+    # Process EVERY route OSRM returns to find the smartest one
+    for idx, route in enumerate(osrm_data["routes"][:3]): # Max 3 routes
+        geojson_coordinates = route["geometry"]["coordinates"]
+        street_snapped_path = [{"lat": pt[1], "lng": pt[0]} for pt in geojson_coordinates]
+        true_distance_km = round(route["distance"] / 1000, 1)
+        true_duration_min = max(2, int(route["duration"] / 60))
+        
 
-    # 3. Create a clean parallel lane shift (micro-avoidance tracking)
-    smooth_path_coords = []
-    total_points = len(street_snapped_base_path)
-    
-    for i, pt in enumerate(street_snapped_base_path):
-        if i < 4 or i > total_points - 5:
-            smooth_path_coords.append(pt)
+        hazard_indices = []
+        encountered_hazard_ids = set()
+
+        for path_idx, path_node in enumerate(street_snapped_path):
+            for hazard in database_hazards:
+                dist = calculate_haversine_distance(
+                    path_node["lat"], path_node["lng"], 
+                    hazard.latitude, hazard.longitude
+                )
+                if dist <= 0.05:
+                    hazard_indices.append(path_idx)
+                    encountered_hazard_ids.add(hazard.id)
+
+        total_hazards_hit = len(encountered_hazard_ids)
+
+        if profile == 'suv':
+            comfort_factor, time_per_hazard_sec = 1.25, 5    
+        elif profile == 'comfort':
+            comfort_factor, time_per_hazard_sec = 1.45, 15   
+        elif profile == 'ambulance':
+            comfort_factor, time_per_hazard_sec = 0.55, 8   
         else:
-            # Subtle 10-meter shift mimicking a smart lane change within the same road
-            smooth_path_coords.append({
-                "lat": pt["lat"] + 0.00012,
-                "lng": pt["lng"] - 0.00012
-            })
+            comfort_factor, time_per_hazard_sec = 1.0, 10
 
-    # 4. Compute Suspension Profile Impacts Logically
-    # SUV or Comfort profiles absorb shocks better/yield a smoother ride matrix
-    if profile == 'suv':
-        comfort_factor = 1.3
-        time_penalty = 0  # Fast throttle matching
-    elif profile == 'comfort':
-        comfort_factor = 1.5
-        time_penalty = 2  # Slows down gently over rough patches
-    elif profile == 'ambulance':
-        comfort_factor = 0.7  # High physical vulnerability to vertical chassis drops
-        time_penalty = -1 # Maximizes velocity speed
+        calculated_time_penalty_min = int((total_hazards_hit * time_per_hazard_sec) / 60)
+        final_duration_min = true_duration_min + calculated_time_penalty_min
+        comfort_score = max(1.0, min(10.0, round(9.6 * comfort_factor - (total_hazards_hit * 0.25), 1)))
+
+        # --- DYNAMIC NAMING ENGINE ---
+        
+        # --- DYNAMIC NAMING ENGINE ---
+        if total_hazards_hit == 0:
+            # Route 0 gets the primary name, Route 1+ gets the alternate name
+            route_name = "Optimal Smooth Path" if idx == 0 else "Scenic Smooth Bypass"
+            route_desc = "Zero anomalies detected. Full structural integrity confirmed."
+        elif total_hazards_hit < 3:
+            route_name = "Adaptive Minor Deviation"
+            route_desc = "Minor road surface anomalies identified; path adjusted."
+        elif comfort_score > 7:
+            route_name = "Comfort-Prioritized Route"
+            route_desc = "Higher distance, but optimized for minimal impact."
+        else:
+            route_name = "Emergency Structural Bypass"
+            route_desc = "High anomaly density detected. Critical deviation active."
+        # -----------------------------
+
+        actionable_routes.append({
+            "route_id": f"route_{idx}",
+            "name": route_name,           # Now dynamic!
+            "description": route_desc,    # Now dynamic!
+            "metrics": {
+                "distance_km": true_distance_km,
+                "duration_min": final_duration_min,
+                "comfort_score": comfort_score
+            },
+            "hazards_encountered": total_hazards_hit,
+            "path_coordinates": street_snapped_path,
+            "hazard_indices": list(set(hazard_indices))
+        })
+
+    # Sort routes: If Ambulance, prioritize fewest hazards. Otherwise, prioritize fastest time.
+    if profile == 'ambulance':
+        actionable_routes.sort(key=lambda x: x["hazards_encountered"])
     else:
-        comfort_factor = 1.0  # Standard Sedan baseline
-        time_penalty = 0
+        actionable_routes.sort(key=lambda x: x["metrics"]["duration_min"])
 
-    # Calculate realistic, proportional scores
-    # Smooth route: dynamically minimizes hazard impacts down to near-zero via lane tracking
-    smooth_score = min(10.0, round(9.6 * comfort_factor - (baseline_hazards * 0.05), 1))
-    
-    # Direct route: absorbs every single recorded pothole straight into the chassis
-    fast_score = max(1.0, min(8.5, round(6.8 * comfort_factor - (baseline_hazards * 0.4), 1)))
-
-    return {
-        "status": "success",
-        "actionable_routes": [
-          {
-            "route_id": "rt_smooth",
-            "name": "Heatmap-Smoothed Path (AI Selected)",
-            "description": "Dynamic lane-level adjustments active. Steers the vehicle chassis along optimized lane positions to minimize vertical tire displacement.",
-            "metrics": {
-                "distance_km": true_distance_km,  # Stays perfectly identical to the actual road distance
-                "duration_min": true_duration_min + time_penalty, # Accurately reflects minor anti-jolt deceleration checks
-                "comfort_score": smooth_score
-            },
-            "hazards_encountered": max(0, baseline_hazards - 5), # Drastically reduced because we steer around them!
-            "action": "Live Anomaly Mitigation Engaged",
-            "color": "green",
-            "path_coordinates": smooth_path_coords
-          },
-          {
-            "route_id": "rt_fast",
-            "name": "Direct Road Vector (High Strain)",
-            "description": f"Standard center-line routing from {source_name} to {dest_name}. Does not apply micro-avoidance, crossing all logged road distress nodes.",
-            "metrics": {
-                "distance_km": true_distance_km,  # Same distance
-                "duration_min": true_duration_min, # Standard time
-                "comfort_score": fast_score
-            },
-            "hazards_encountered": baseline_hazards, # Hits every single one
-            "action": "Caution: High Vertical Deflection",
-            "color": "yellow",
-            "path_coordinates": street_snapped_base_path
-          }
-        ]
-    }
+    return {"status": "success", "actionable_routes": actionable_routes}
 
 # ==========================================
 # 5. HEATMAP LOG ENGINE
@@ -232,4 +203,23 @@ def get_heatmap_tiles(db: Session = Depends(get_db)):
                 "geometry": {"coordinates": [h.longitude, h.latitude]}
             } for h in hazards]
         }
+    }
+
+# ==========================================
+# LIVE TELEMETRY FEED (DASHBOARD MONITOR)
+# ==========================================
+@app.get("/api/v1/telemetry/live")
+def get_live_telemetry(db: Session = Depends(get_db)):
+    # FIX: Removed .limit(6) so the frontend receives the entire video timeline!
+    all_hazards = db.query(Hazard).order_by(Hazard.timestamp.desc()).all()
+    
+    return {
+        "logs": [{
+            "id": h.id,
+            "type": h.hazard_type,
+            "confidence": round(h.confidence * 100, 1),
+            "time": str(h.timestamp.hour * 3600 + h.timestamp.minute * 60 + h.timestamp.second),
+            "lat": round(h.latitude, 5),
+            "lng": round(h.longitude, 5)
+        } for h in all_hazards]
     }

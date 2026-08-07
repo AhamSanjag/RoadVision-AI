@@ -20,3 +20,16 @@ frontend/build/
 *.sqlite3
 .DS_Store
 Thumbs.db
+
+# Large Video Files (exceed GitHub's 100 MB limit)
+*.mp4
+*.avi
+*.mov
+*.mkv
+
+# Binary DLL files
+*.dll
+*.dll.bz2
+
+# Processed video output
+frontend/public/processed_video.mp4
